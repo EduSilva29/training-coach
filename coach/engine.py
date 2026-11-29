@@ -1,7 +1,7 @@
 import os
 import threading
 import time
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 from dotenv import load_dotenv
 from config import get_setting
 
@@ -79,7 +79,10 @@ def get_gemini_client():
     except ImportError:
         return None
 
-def ask_coach(user_message: str) -> Tuple[str, Optional[str]]:
+def ask_coach(
+    user_message: str,
+    on_prompt_ready: Optional[Callable[[str, list], None]] = None,
+) -> Tuple[str, Optional[str]]:
     """
     Main entry point for talking to the AI coach.
     Tries fallback models if Google experiences a 503 high-demand spike.
@@ -122,6 +125,16 @@ def ask_coach(user_message: str) -> Tuple[str, Optional[str]]:
     client = genai.Client(api_key=api_key)
     primary_model = get_setting("GEMINI_MODEL", "gemini-4-hydrogen")
     fallback_models = _get_fallback_models(primary_model)
+
+    if on_prompt_ready:
+        prompt_contents = [
+            {
+                "role": message["role"],
+                "parts": [part.copy() for part in message["parts"]],
+            }
+            for message in formatted_contents
+        ]
+        on_prompt_ready(system_instruction, prompt_contents)
 
     coach_reply = None
     model_used = None

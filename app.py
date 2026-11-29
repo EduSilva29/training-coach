@@ -152,8 +152,28 @@ if user_prompt := st.chat_input("Ask your coach (e.g., 'What should my workout b
 
     # Generate coach response
     with st.chat_message("assistant"):
+        prompt_snapshot = {}
+
+        def capture_prompt(system_instruction, contents):
+            prompt_snapshot["system_instruction"] = system_instruction
+            prompt_snapshot["contents"] = contents
+
         with st.spinner("Analyzing your fatigue, HR zones, and training history..."):
-            reply, model = ask_coach(user_prompt)
+            reply, model = ask_coach(
+                user_prompt,
+                on_prompt_ready=capture_prompt,
+            )
             st.markdown(reply)
             if model:
                 st.caption(f"Model: {model}")
+
+        if prompt_snapshot:
+            with st.expander("Inspect assembled prompt"):
+                st.markdown("**System instruction**")
+                st.code(prompt_snapshot["system_instruction"], language="text")
+                st.markdown("**Conversation sent**")
+                for message in prompt_snapshot["contents"]:
+                    role = "Assistant" if message["role"] == "model" else "User"
+                    for part in message["parts"]:
+                        st.markdown(f"**{role}**")
+                        st.code(part["text"], language="text")
