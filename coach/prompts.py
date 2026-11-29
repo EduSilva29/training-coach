@@ -1,4 +1,113 @@
+import re
 from datetime import date, datetime, timedelta
+
+
+_INTERVAL_NAME_PATTERN = re.compile(
+    r"\b\d+\s*[x×]\s*\d+(?:[.,]\d+)?\s*"
+    r"(?:seconds?|secs?|s|minutes?|mins?|min|km|kilometers?|kilometres?|"
+    r"meters?|metres?|miles?|mi|m)\b",
+    re.IGNORECASE,
+)
+_INTERVAL_KEYWORD_PATTERN = re.compile(
+    r"\b(?:intervals?|repeats?|track|fartlek|speedwork|vo2(?:\s*max)?|threshold)\b",
+    re.IGNORECASE,
+)
+
+
+def _lap_pace_seconds(lap):
+    pace = lap.get("pace")
+    if not isinstance(pace, str):
+        return None
+
+    parts = pace.split(":")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        return None
+
+    minutes, seconds = (int(part) for part in parts)
+    if seconds >= 60:
+        return None
+    total_seconds = minutes * 60 + seconds
+    return total_seconds if total_seconds > 0 else None
+
+
+def _has_repeated_lap_pattern(laps):
+    usable_laps = []
+    for lap in laps:
+        if not isinstance(lap, dict):
+            continue
+        try:
+            distance = float(lap.get("distance_m") or 0)
+        except (TypeError, ValueError):
+            continue
+        pace = _lap_pace_seconds(lap)
+        if distance > 0 and pace is not None:
+            usable_laps.append(pace)
+
+    if len(usable_laps) < 4:
+        return False
+
+    ordered_paces = sorted(usable_laps)
+    midpoint = len(ordered_paces) // 2
+    fast_paces = ordered_paces[:midpoint]
+    recovery_paces = ordered_paces[midpoint:]
+    fast_median = fast_paces[len(fast_paces) // 2]
+    recovery_median = recovery_paces[len(recovery_paces) // 2]
+
+    if recovery_median < fast_median * 1.2:
+        return False
+    if max(fast_paces) > min(fast_paces) * 1.15:
+        return False
+
+    boundary = (fast_median + recovery_median) / 2
+    phases = ["fast" if pace <= boundary else "recovery" for pace in usable_laps]
+    transitions = sum(left != right for left, right in zip(phases, phases[1:]))
+    return phases.count("fast") >= 2 and phases.count("recovery") >= 2 and transitions >= 2
+
+
+def _is_interval_run(metadata, laps):
+    name = metadata.get("activity_name", "")
+    if isinstance(name, str) and (
+        _INTERVAL_NAME_PATTERN.search(name)
+        or _INTERVAL_KEYWORD_PATTERN.search(name)
+    ):
+        return True
+    return _has_repeated_lap_pattern(laps)
+
+
+def _format_laps_for_prompt(laps, limit=12):
+    formatted_laps = []
+    for index, lap in enumerate(laps, start=1):
+        if not isinstance(lap, dict):
+            continue
+        try:
+            distance_m = float(lap.get("distance_m") or 0)
+        except (TypeError, ValueError):
+            continue
+        if distance_m <= 0:
+            continue
+
+        distance = (
+            f"{distance_m / 1000:.2f} km"
+            if distance_m >= 1000
+            else f"{round(distance_m)} m"
+        )
+        lap_number = lap.get("lap") or index
+        detail = f"#{lap_number} {distance}"
+        pace = lap.get("pace")
+        if _lap_pace_seconds(lap) is not None:
+            detail += f" @ {pace}/km"
+        if lap.get("avg_hr"):
+            detail += f", avg HR {lap['avg_hr']} bpm"
+        if lap.get("avg_power_watts"):
+            detail += f", {lap['avg_power_watts']} W"
+        formatted_laps.append(detail)
+
+    if not formatted_laps:
+        return None
+    shown_laps = formatted_laps[:limit]
+    if len(formatted_laps) > limit:
+        shown_laps.append(f"{len(formatted_laps) - limit} more omitted")
+    return "; ".join(shown_laps)
 
 
 def _activity_date(value):
@@ -110,6 +219,17 @@ def format_activities_for_prompt(activities):
 
         name = meta.get("activity_name", "Workout")
         lines.append(f"- [{activity_date.isoformat()}] {label} {name}: {details}{hr_text}")
+        laps = act.get("laps", [])
+        if (
+            not _is_cycling(meta)
+            and isinstance(laps, list)
+            and _is_interval_run(meta, laps)
+        ):
+            lap_details = _format_laps_for_prompt(laps)
+            if lap_details:
+                lines.append(
+                    f"  Recorded laps (not necessarily exact interval reps): {lap_details}"
+                )
 
     return "\n".join(lines)
 
@@ -209,4 +329,5 @@ COACHING GUIDELINES:
 6. Reference their actual metrics: Mention their real runs, recent paces, and recovery scores when explaining the "why" behind your advice.
 7. Long-term memory: Always remember past aches, ongoing niggles, and target races mentioned across the conversation history. If the athlete mentions feeling pain, prioritize injury prevention over hitting a workout target.
 8. Cross-Training & Indoor Cycling: Treat indoor bike/trainer sessions as non-impact aerobic conditioning and active recovery. Cycling builds mitochondrial density, capillary beds, and aerobic base with zero bone/tendon pounding. NEVER combine cycling kilometers directly into running mileage when assessing weekly running progression (the 10% rule), but DO consider the heart rate zones and cardiovascular fatigue when planning upcoming running workouts.
+9. Interpret lap breakdowns as recorded splits; do not assume they map one-to-one to the named workout's repetitions.
 """
