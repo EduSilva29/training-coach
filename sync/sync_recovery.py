@@ -70,42 +70,52 @@ def parse_body_battery_current(raw_bb):
             return latest.get("bodyBatteryValue") or latest.get("value")
     return None
 
+
+def _fetch_optional_metric(api, date_str, metric_name, fetcher, parser):
+    try:
+        return parser(fetcher(date_str))
+    except Exception as error:
+        if metric_name == "body battery":
+            return None
+        print(
+            f"[Recovery Sync] Notice: Could not fetch {metric_name} "
+            f"for {date_str} ({error})"
+        )
+        return {} if metric_name != "body battery" else None
+
 def sync_recovery_for_date(api, target_date: datetime.date):
     """Fetches sleep, HRV, and daily biometrics for a given date."""
     date_str = target_date.strftime("%Y-%m-%d")
     print(f"[Recovery Sync] Fetching metrics for {date_str}...")
 
-    # 1. Sleep data
-    try:
-        raw_sleep = api.get_sleep_data(date_str)
-        sleep_metrics = parse_sleep_data(raw_sleep)
-    except Exception as e:
-        print(f"[Recovery Sync] Notice: Could not fetch sleep for {date_str} ({e})")
-        sleep_metrics = {}
-
-    # 2. HRV data
-    try:
-        raw_hrv = api.get_hrv_data(date_str)
-        hrv_metrics = parse_hrv_data(raw_hrv)
-    except Exception as e:
-        print(f"[Recovery Sync] Notice: Could not fetch HRV for {date_str} ({e})")
-        hrv_metrics = {}
-
-    # 3. Daily user summary (Resting HR, stress)
-    try:
-        raw_summary = api.get_user_summary(date_str)
-        summary_metrics = parse_daily_summary(raw_summary)
-    except Exception as e:
-        print(f"[Recovery Sync] Notice: Could not fetch summary for {date_str} ({e})")
-        summary_metrics = {}
-
-    # 4. Body Battery
-    body_battery_val = None
-    try:
-        raw_bb = api.get_body_battery(date_str)
-        body_battery_val = parse_body_battery_current(raw_bb)
-    except Exception:
-        pass
+    sleep_metrics = _fetch_optional_metric(
+        api,
+        date_str,
+        "sleep",
+        api.get_sleep_data,
+        parse_sleep_data,
+    )
+    hrv_metrics = _fetch_optional_metric(
+        api,
+        date_str,
+        "HRV",
+        api.get_hrv_data,
+        parse_hrv_data,
+    )
+    summary_metrics = _fetch_optional_metric(
+        api,
+        date_str,
+        "summary",
+        api.get_user_summary,
+        parse_daily_summary,
+    )
+    body_battery_val = _fetch_optional_metric(
+        api,
+        date_str,
+        "body battery",
+        api.get_body_battery,
+        parse_body_battery_current,
+    )
 
     recovery_doc = {
         "calendar_date": date_str,

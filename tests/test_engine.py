@@ -11,7 +11,11 @@ class AskCoachTests(unittest.TestCase):
         self.patches = [
             patch.dict(
                 os.environ,
-                {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "primary-model"},
+                {
+                    "GEMINI_API_KEY": "test-key",
+                    "GEMINI_MODEL": "primary-model",
+                    "GEMINI_FALLBACK_MODELS": "gemini-3.6-flash",
+                },
             ),
             patch.object(engine, "get_athlete_profile", return_value={}),
             patch.object(engine, "get_recent_recovery_history", return_value=[]),

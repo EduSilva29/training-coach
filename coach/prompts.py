@@ -129,20 +129,13 @@ def _is_cycling(metadata):
     return sport == "cycling" or "cycl" in activity_type or "bike" in activity_type
 
 
-def format_activities_for_prompt(activities):
-    """Formats five weeks of activity trends plus a few recent workout details."""
-    if not activities:
-        return "No recent activities recorded in the database yet."
-
-    today = date.today()
-    current_week = today - timedelta(days=today.weekday())
-    first_week = current_week - timedelta(weeks=4)
+def _aggregate_weekly_activities(activities, first_week, today):
     weeks = {}
     recent = []
 
-    for act in activities:
-        meta = act.get("metadata", {})
-        activity_date = _activity_date(meta.get("start_time"))
+    for activity in activities:
+        metadata = activity.get("metadata", {})
+        activity_date = _activity_date(metadata.get("start_time"))
         if activity_date is None or activity_date > today:
             continue
 
@@ -158,10 +151,10 @@ def format_activities_for_prompt(activities):
             "bike_count": 0,
             "bike_duration_seconds": 0.0,
         })
-        distance = meta.get("total_distance_km") or 0
-        duration = meta.get("duration_seconds") or 0
+        distance = metadata.get("total_distance_km") or 0
+        duration = metadata.get("duration_seconds") or 0
 
-        if _is_cycling(meta):
+        if _is_cycling(metadata):
             weekly["bike_count"] += 1
             weekly["bike_duration_seconds"] += duration
         else:
@@ -170,14 +163,18 @@ def format_activities_for_prompt(activities):
             weekly["longest_run"] = max(weekly["longest_run"], distance)
             high_zone_share = sum(
                 zone.get("percentage", 0)
-                for zone in meta.get("hr_zones", [])
+                for zone in metadata.get("hr_zones", [])
                 if (zone.get("zone") or 0) >= 4
             )
             weekly["high_intensity_seconds"] += duration * high_zone_share / 100
 
-        recent.append((activity_date, act))
+        recent.append((activity_date, activity))
 
-    lines = ["--- WEEKLY TRAINING TREND (Five ISO weeks; bike kept separate from running) ---"]
+    return weeks, recent
+
+
+def _format_weekly_activity_summaries(weeks, first_week, current_week):
+    lines = []
     for week_start in (first_week + timedelta(weeks=i) for i in range(5)):
         weekly = weeks.get(week_start)
         if weekly is None:
@@ -193,43 +190,81 @@ def format_activities_for_prompt(activities):
                 f"(longest {weekly['longest_run']:.1f} km; "
                 f"Z4-5 ~{round(weekly['high_intensity_seconds'] / 60)} min)"
             )
-            bike_summary = f"Bike {weekly['bike_count']} sessions/{round(weekly['bike_duration_seconds'] / 60)} min"
+            bike_summary = (
+                f"Bike {weekly['bike_count']} sessions/"
+                f"{round(weekly['bike_duration_seconds'] / 60)} min"
+            )
             summary = f"{run_summary} | {bike_summary}"
-        week_label = "current week to date" if week_start == current_week else f"week of {week_start.isoformat()}"
+
+        week_label = (
+            "current week to date"
+            if week_start == current_week
+            else f"week of {week_start.isoformat()}"
+        )
         lines.append(f"- [{week_label}] {summary}")
+    return lines
+
+
+def _format_recent_activity(activity_date, activity):
+    metadata = activity.get("metadata", {})
+    distance = metadata.get("total_distance_km") or 0
+    duration = metadata.get("duration_formatted", "--")
+    avg_hr = metadata.get("average_hr")
+    hr_text = f", avg HR {avg_hr} bpm" if avg_hr else ""
+
+    if _is_cycling(metadata):
+        details = (
+            f"{distance:g} km, {duration}, "
+            f"{metadata.get('speed_kmh', 0)} km/h"
+        )
+        power = metadata.get("average_power_watts")
+        if power:
+            details += f", {power} W"
+        label = "Bike"
+    else:
+        pace = metadata.get("average_pace_min_km", "--")
+        details = f"{distance:g} km, {duration}, {pace}/km"
+        label = "Run"
+
+    name = metadata.get("activity_name", "Workout")
+    lines = [
+        f"- [{activity_date.isoformat()}] "
+        f"{label} {name}: {details}{hr_text}"
+    ]
+    laps = activity.get("laps", [])
+    if (
+        not _is_cycling(metadata)
+        and isinstance(laps, list)
+        and _is_interval_run(metadata, laps)
+    ):
+        lap_details = _format_laps_for_prompt(laps)
+        if lap_details:
+            lines.append(
+                f"  Recorded laps (not necessarily exact interval reps): "
+                f"{lap_details}"
+            )
+    return lines
+
+def format_activities_for_prompt(activities):
+    """Formats five weeks of activity trends plus a few recent workout details."""
+    if not activities:
+        return "No recent activities recorded in the database yet."
+
+    today = date.today()
+    current_week = today - timedelta(days=today.weekday())
+    first_week = current_week - timedelta(weeks=4)
+    weeks, recent = _aggregate_weekly_activities(
+        activities, first_week, today
+    )
+
+    lines = ["--- WEEKLY TRAINING TREND (Five ISO weeks; bike kept separate from running) ---"]
+    lines.extend(
+        _format_weekly_activity_summaries(weeks, first_week, current_week)
+    )
 
     lines.extend(["", "--- RECENT WORKOUTS (Up to 5; no duplicated summaries) ---"])
     for activity_date, act in sorted(recent, key=lambda item: item[0], reverse=True)[:5]:
-        meta = act.get("metadata", {})
-        distance = meta.get("total_distance_km") or 0
-        duration = meta.get("duration_formatted", "--")
-        avg_hr = meta.get("average_hr")
-        hr_text = f", avg HR {avg_hr} bpm" if avg_hr else ""
-
-        if _is_cycling(meta):
-            details = f"{distance:g} km, {duration}, {meta.get('speed_kmh', 0)} km/h"
-            power = meta.get("average_power_watts")
-            if power:
-                details += f", {power} W"
-            label = "Bike"
-        else:
-            pace = meta.get("average_pace_min_km", "--")
-            details = f"{distance:g} km, {duration}, {pace}/km"
-            label = "Run"
-
-        name = meta.get("activity_name", "Workout")
-        lines.append(f"- [{activity_date.isoformat()}] {label} {name}: {details}{hr_text}")
-        laps = act.get("laps", [])
-        if (
-            not _is_cycling(meta)
-            and isinstance(laps, list)
-            and _is_interval_run(meta, laps)
-        ):
-            lap_details = _format_laps_for_prompt(laps)
-            if lap_details:
-                lines.append(
-                    f"  Recorded laps (not necessarily exact interval reps): {lap_details}"
-                )
+        lines.extend(_format_recent_activity(activity_date, act))
 
     return "\n".join(lines)
 
