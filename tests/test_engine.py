@@ -11,7 +11,11 @@ class AskCoachTests(unittest.TestCase):
         self.patches = [
             patch.dict(
                 os.environ,
-                {"GEMINI_API_KEY": "test-key", "GEMINI_MODEL": "primary-model"},
+                {
+                    "GEMINI_API_KEY": "test-key",
+                    "GEMINI_MODEL": "primary-model",
+                    "GEMINI_FALLBACK_MODELS": "gemini-3.6-flash",
+                },
             ),
             patch.object(engine, "get_athlete_profile", return_value={}),
             patch.object(engine, "get_recent_recovery_history", return_value=[]),
@@ -69,12 +73,26 @@ class AskCoachTests(unittest.TestCase):
 
     def test_success_persists_user_and_assistant_messages(self):
         self.client.models.generate_content.return_value = SimpleNamespace(text="Coach reply")
+        prompt_snapshot = {}
 
         with patch.object(engine, "save_message") as save_message:
-            result, model = engine.ask_coach("What should I run today?")
+            result, model = engine.ask_coach(
+                "What should I run today?",
+                on_prompt_ready=lambda system_instruction, contents: prompt_snapshot.update(
+                    system_instruction=system_instruction,
+                    contents=contents,
+                ),
+            )
 
         self.assertEqual((result, model), ("Coach reply", "primary-model"))
         self.client.models.generate_content.assert_called_once()
+        self.assertEqual(prompt_snapshot, {
+            "system_instruction": "system",
+            "contents": [
+                {"role": "model", "parts": [{"text": "Previous reply"}]},
+                {"role": "user", "parts": [{"text": "What should I run today?"}]},
+            ],
+        })
         engine.get_recent_activities.assert_called_once_with(limit=100)
         self.assertEqual(save_message.call_args_list, [
             call(role="user", content="What should I run today?"),

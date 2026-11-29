@@ -90,42 +90,71 @@ def generate_llm_summary(metadata, laps):
         summary += f"Recorded across {len(laps)} laps."
     return summary
 
-def process_activity(api, activity_data):
-    """Enriches raw Garmin activity with laps, HR zones, power/speed, and LLM summary."""
-    activity_id = activity_data["activityId"]
-    raw_type_key = activity_data.get("activityType", {}).get("typeKey", "running").lower()
 
-    # Determine sport category
-    is_cycling = raw_type_key in CYCLING_TYPES or "cycl" in raw_type_key or "bike" in raw_type_key
-    sport_category = "cycling" if is_cycling else "running"
+def _get_sport_category(raw_type_key):
+    is_cycling = (
+        raw_type_key in CYCLING_TYPES
+        or "cycl" in raw_type_key
+        or "bike" in raw_type_key
+    )
+    return "cycling" if is_cycling else "running"
 
-    # Fetch detailed lap and HR zone data
+
+def _fetch_activity_details(api, activity_id):
     raw_laps_data = api.get_activity_laps(activity_id)
-    raw_laps = raw_laps_data.get("lapDTOs", []) if isinstance(raw_laps_data, dict) else []
-    raw_hr_zones = api.get_activity_hr_in_timezones(activity_id)
+    raw_laps = (
+        raw_laps_data.get("lapDTOs", [])
+        if isinstance(raw_laps_data, dict)
+        else []
+    )
+    return raw_laps, api.get_activity_hr_in_timezones(activity_id)
 
-    dist_km = round(activity_data.get("distance", 0) / 1000, 2)
+
+def _build_activity_metadata(
+    activity_data,
+    raw_type_key,
+    sport_category,
+    raw_hr_zones,
+):
+    is_cycling = sport_category == "cycling"
     duration_sec = activity_data.get("duration", 0)
     avg_speed = activity_data.get("averageSpeed", 0)
 
-    # Cadence (spm for running, rpm for cycling)
     if is_cycling:
-        cadence = round(activity_data.get("averageBikingCadenceInRevPerMinute") or activity_data.get("averageCadence", 0)) or None
+        cadence = (
+            round(
+                activity_data.get("averageBikingCadenceInRevPerMinute")
+                or activity_data.get("averageCadence", 0)
+            )
+            or None
+        )
     else:
-        cadence = round(activity_data.get("averageRunningCadenceInStepsPerMinute", 0)) or None
-    
-    metadata = {
+        cadence = (
+            round(activity_data.get("averageRunningCadenceInStepsPerMinute", 0))
+            or None
+        )
+
+    return {
         "activity_name": activity_data.get("activityName", "Workout"),
         "activity_type": raw_type_key,
         "sport_category": sport_category,
-        "start_time": activity_data.get("startTimeGMT") or activity_data.get("startTimeLocal"),
-        "total_distance_km": dist_km,
+        "start_time": (
+            activity_data.get("startTimeGMT")
+            or activity_data.get("startTimeLocal")
+        ),
+        "total_distance_km": round(activity_data.get("distance", 0) / 1000, 2),
         "duration_formatted": format_duration(duration_sec),
         "duration_seconds": duration_sec,
-        "average_pace_min_km": speed_to_pace(avg_speed) if not is_cycling else None,
+        "average_pace_min_km": (
+            speed_to_pace(avg_speed) if not is_cycling else None
+        ),
         "speed_kmh": speed_to_kmh(avg_speed),
-        "average_power_watts": round(activity_data.get("avgPower", 0)) or None,
-        "max_power_watts": round(activity_data.get("maxPower", 0)) or None,
+        "average_power_watts": (
+            round(activity_data.get("avgPower", 0)) or None
+        ),
+        "max_power_watts": (
+            round(activity_data.get("maxPower", 0)) or None
+        ),
         "cadence": cadence,
         "average_hr": round(activity_data.get("averageHR", 0)) or None,
         "max_hr": round(activity_data.get("maxHR", 0)) or None,
@@ -133,15 +162,17 @@ def process_activity(api, activity_data):
         "total_elevation_gain": round(activity_data.get("elevationGain", 0)),
         "calories": round(activity_data.get("calories", 0)),
         "aerobic_training_effect": activity_data.get("aerobicTrainingEffect"),
-        "anaerobic_training_effect": activity_data.get("anaerobicTrainingEffect")
+        "anaerobic_training_effect": activity_data.get("anaerobicTrainingEffect"),
     }
 
+
+def _process_laps(raw_laps, is_cycling):
     processed_laps = []
     for lap in raw_laps:
         lap_dist = lap.get("distance", 0)
         if lap_dist <= 0:
             continue
-        
+
         lap_speed = lap.get("averageSpeed", 0)
         processed_laps.append({
             "lap": lap.get("lapIndex"),
@@ -151,10 +182,46 @@ def process_activity(api, activity_data):
             "avg_power_watts": round(lap.get("averagePower", 0)) or None,
             "avg_hr": round(lap.get("averageHR", 0)) or None,
             "max_hr": round(lap.get("maxHR", 0)) or None,
-            "cadence": round(lap.get("averageRunCadence", 0) or lap.get("averageBikingCadenceInRevPerMinute", 0)) or None,
+            "cadence": (
+                round(
+                    lap.get("averageRunCadence", 0)
+                    or lap.get("averageBikingCadenceInRevPerMinute", 0)
+                )
+                or None
+            ),
             "gct_ms": round(lap.get("groundContactTime", 0), 1) or None,
-            "vertical_oscillation_cm": round(lap.get("verticalOscillation", 0), 2) or None
+            "vertical_oscillation_cm": (
+                round(lap.get("verticalOscillation", 0), 2) or None
+            ),
         })
+    return processed_laps
+
+
+def _is_supported_activity(activity_type):
+    return (
+        activity_type in RUNNING_TYPES
+        or activity_type in CYCLING_TYPES
+        or "cycl" in activity_type
+        or "bike" in activity_type
+        or "run" in activity_type
+    )
+
+def process_activity(api, activity_data):
+    """Enriches raw Garmin activity with laps, HR zones, power/speed, and LLM summary."""
+    activity_id = activity_data["activityId"]
+    raw_type_key = activity_data.get("activityType", {}).get("typeKey", "running").lower()
+    sport_category = _get_sport_category(raw_type_key)
+    raw_laps, raw_hr_zones = _fetch_activity_details(api, activity_id)
+    metadata = _build_activity_metadata(
+        activity_data,
+        raw_type_key,
+        sport_category,
+        raw_hr_zones,
+    )
+    processed_laps = _process_laps(
+        raw_laps,
+        sport_category == "cycling",
+    )
 
     return {
         "activity_id": activity_id,
@@ -171,14 +238,7 @@ def sync_activities(limit: int = 10):
     synced_count = 0
     for act in activities:
         act_type = act.get("activityType", {}).get("typeKey", "").lower()
-        is_supported = (
-            act_type in RUNNING_TYPES
-            or act_type in CYCLING_TYPES
-            or "cycl" in act_type
-            or "bike" in act_type
-            or "run" in act_type
-        )
-        if is_supported:
+        if _is_supported_activity(act_type):
             act_name = act.get("activityName", "Activity")
             print(f"[Activities Sync] Processing: {act_name} ({act_type}) (ID: {act.get('activityId')})")
             
